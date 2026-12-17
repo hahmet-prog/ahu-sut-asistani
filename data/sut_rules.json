@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "rules": [
+    {
+      "active_ingredient": "Atorvastatin",
+      "atc_code": "C10AA05",
+      "ahu_can_report": true,
+      "dose_or_branch_warning": "40 mg ve 80 mg yüksek doz başlangıçlarında MEDULA dönemsel olarak Kardiyoloji/İç Hastalıkları kısıtı arayabilir; idame raporlarda tüm dozlar yazılabilir.",
+      "sut_reference": "SUT 4.2.28.A (Lipid Düşürücü İlaçlar)",
+      "conditions": [
+        "İlk kez başlanacaksa son 6 ay içinde en az 1 hafta arayla yapılmış 2 farklı LDL tetkiki zorunludur.",
+        "Ek risk faktörü yoksa LDL >= 190 mg/dL.",
+        "En az 2 risk faktörü varsa LDL >= 160 mg/dL; 3 risk faktörü varsa LDL >= 130 mg/dL.",
+        "DM, KAH, inme, PAH, AAA varlığında LDL >= 70 mg/dL yeterlidir.",
+        "İdame (devam) raporlarında 6 aydan uzun ara verilmediyse yeni 2 tetkik aranmaz."
+      ],
+      "icd10_codes": [
+        { "code": "E78.0", "desc": "Saf hiperkolesterolemi" },
+        { "code": "E78.2", "desc": "Karma hiperlipidemi" },
+        { "code": "E78.5", "desc": "Hiperlipidemi, tanımlanmamış" }
+      ],
+      "medula_template": "Hasta primer/sekonder koruma amaçlı statin tedavisi almaktadır. 01.12.2026 LDL: [DEĞER] mg/dL, 10.12.2026 LDL: [DEĞER] mg/dL. (İdame ise: Hasta statin tedavisine ara vermeden devam etmektedir.)"
+    },
+    {
+      "active_ingredient": "Rosuvastatin",
+      "atc_code": "C10AA07",
+      "ahu_can_report": true,
+      "dose_or_branch_warning": "20 mg ve özellikle 40 mg formlarında ilk başlangıçta Kardiyoloji / İç Hastalıkları / Endokrinoloji uzman şartı aranabilmektedir.",
+      "sut_reference": "SUT 4.2.28.A (Lipid Düşürücü İlaçlar)",
+      "conditions": [
+        "İlk kez başlanacaksa son 6 ay içinde en az 1 hafta arayla yapılmış 2 farklı LDL tetkiki zorunludur.",
+        "LDL >= 190 mg/dL (tek başına), >= 160 mg/dL (2 risk faktörü), >= 130 mg/dL (3 risk faktörü).",
+        "Yüksek riskli komorbiditelerde (DM, KAH, inme vb.) LDL >= 70 mg/dL.",
+        "İleri evre KBY (eGFR < 30) hastalarında 10 mg üzeri dozlardan kaçınılmalıdır."
+      ],
+      "icd10_codes": [
+        { "code": "E78.0", "desc": "Saf hiperkolesterolemi" },
+        { "code": "E78.2", "desc": "Karma hiperlipidemi" }
+      ],
+      "medula_template": "01.12.2026 LDL: [DEĞER] mg/dL, 10.12.2026 LDL: [DEĞER] mg/dL. SUT kriterlerine uygun olarak rosuvastatin tedavisi uygundur."
+    },
+    {
+      "active_ingredient": "Metformin",
+      "atc_code": "A10BA02",
+      "ahu_can_report": true,
+      "dose_or_branch_warning": "",
+      "sut_reference": "SUT 4.2.38 (Diyabet Tedavisinde İlaç Kullanım İlkeleri)",
+      "conditions": [
+        "Tip 2 Diabetes Mellitus tanısı ile Aile Hekimliği Uzmanı tarafından doğrudan raporlanabilir.",
+        "eGFR < 30 mL/dk/1.73m² durumunda kontrendikedir."
+      ],
+      "icd10_codes": [
+        { "code": "E11.9", "desc": "İnsüline bağımlı olmayan diabetes mellitus, komplikasyonları olmayan" },
+        { "code": "E11.8", "desc": "Tip 2 DM, tanımlanmamış komplikasyonlarla" }
+      ],
+      "medula_template": "Tip 2 Diabetes Mellitus tanılı hastanın AKŞ: [DEĞER] mg/dL, HbA1c: %[DEĞER] olup metformin tedavisi düzenli kullanım için uygundur."
+    },
+    {
+      "active_ingredient": "Amlodipin",
+      "atc_code": "C08CA01",
+      "ahu_can_report": true,
+      "dose_or_branch_warning": "",
+      "sut_reference": "SUT 4.2.12 (Antihipertansif İlaçlar)",
+      "conditions": [
+        "Esansiyel hipertansiyon tanısı ile Aile Hekimliği Uzmanı tarafından raporlanabilir.",
+        "Kombinasyon formları (örn. ARB + Amlodipin) için monoterapiye yanıtsızlık veya evre 2 HT belirtilmesi önerilir."
+      ],
+      "icd10_codes": [
+        { "code": "I10", "desc": "Esansiyel (primer) hipertansiyon" },
+        { "code": "I11.9", "desc": "Hipertansif kalp hastalığı (kalp yetmezliği olmayan)" }
+      ],
+      "medula_template": "Esansiyel hipertansiyon tanılı hastanın kan basıncı takipleri yüksek seyretmekte olup amlodipin tedavisi idame kullanım için uygundur."
+    },
+    {
+      "active_ingredient": "Ramipril",
+      "atc_code": "C09AA05",
+      "ahu_can_report": true,
+      "dose_or_branch_warning": "",
+      "sut_reference": "SUT 4.2.12 (Antihipertansif İlaçlar)",
+      "conditions": [
+        "Esansiyel hipertansiyon, diyabetik nefropati veya kalp yetmezliği endikasyonlarında Aile Hekimliği Uzmanı tarafından raporlanabilir.",
+        "HCT kombinasyonlarında kombinasyon gerekçesi raporda belirtilmelidir."
+      ],
+      "icd10_codes": [
+        { "code": "I10", "desc": "Esansiyel (primer) hipertansiyon" },
+        { "code": "I11.9", "desc": "Hipertansif kalp hastalığı" }
+      ],
+      "medula_template": "Esansiyel hipertansiyon tanılı hastada ramipril tedavisi düzenli kullanım için uygundur."
+    }
+  ]
+}

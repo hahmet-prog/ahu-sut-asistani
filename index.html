@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#0f4c81" />
+  <title>AHU SUT Rapor Asistanı</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>AHU SUT Rapor Asistanı</h1>
+    <p id="version-banner" class="version-banner">Veriler yükleniyor...</p>
+  </header>
+
+  <main class="container">
+    <section class="search-box">
+      <input type="search" id="search-input" placeholder="Etken madde veya piyasa ismi (örn: Atorvastatin, Lipitor)..." autocomplete="off" />
+      <div id="search-results" class="results-list"></div>
+    </section>
+
+    <section id="drug-detail" class="detail-area hidden"></section>
+  </main>
+
+  <div id="toast" class="toast hidden">Kopyalandı!</div>
+  <script src="app.js"></script>
+</body>
+</html>
