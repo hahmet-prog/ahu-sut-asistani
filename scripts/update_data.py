@@ -1,15 +1,17 @@
+import io
 import os
 import re
 import math
 import json
 import time
 import hashlib
+import zipfile
 import tempfile
 import datetime
 import unicodedata
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import openpyxl
 import requests
@@ -30,7 +32,13 @@ HEADERS = {
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
 }
 
-TITCK_PRICE_PAGE = "https://www.titck.gov.tr/dinamikmodul/100"
+TITCK_HOME = "https://www.titck.gov.tr/"
+# TİTCK dinamikmodul/43: Detaylı İlaç Fiyat Listesi (TL)
+# dinamikmodul/100 sadece Euro Referans Bazlı Fiyat Listesi olduğu için kullanılmaz.
+TITCK_SEED_PAGES = [
+    "https://www.titck.gov.tr/dinamikmodul/43",
+    "https://www.titck.gov.tr/dinamikmodul/85",
+]
 SGK_DUYURU_PAGE = "https://www.sgk.gov.tr/Duyuru"
 
 MIN_FULL_LIST_DRUGS = 300
@@ -50,6 +58,12 @@ TR_MONTHS = {
     "aralik": 12, "ara": 12,
 }
 
+NON_DRUG_KEYWORDS = (
+    "kozmetik", "biyosidal", "tibbi cihaz", "etik kurul", "gmp",
+    "denetlenmis", "degerlendirici", "veteriner", "dezenfektan",
+    "maske", "mesul mudur", "eczane", "ecza deposu", "klinik arastirma",
+)
+
 
 def normalize_tr(text):
     """Türkçe İ/I harflerini, aksanları ve satır sonlarını hatasız ASCII-küçük harfe çevirir."""
@@ -65,6 +79,25 @@ def normalize_tr(text):
     return re.sub(r"\s+", " ", s).strip()
 
 
+def clean_ingredient_case(text):
+    """TAMAMI BÜYÜK HARF gelen etken madde adlarını (örn. ATORVASTATIN) düzenli yazıma çevirir."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return ""
+    letters = [ch for ch in s if ch.isalpha()]
+    if not letters or not all(ch.isupper() for ch in letters):
+        return s
+
+    def cap_word(w):
+        if len(w) <= 2 and w.isalpha():
+            return w
+        lower = w.replace("İ", "i").replace("I", "i").lower()
+        return lower[0].upper() + lower[1:] if lower else lower
+
+    parts = re.split(r"(\s+|(?:\+)|(?:/)|(?:-)|(?:,))", s)
+    return "".join(cap_word(p) if p and p[0].isalpha() else p for p in parts)
+
+
 def _valid_date_tuple(y, m, d):
     try:
         dt = datetime.date(int(y), int(m), int(d))
@@ -77,7 +110,7 @@ def _valid_date_tuple(y, m, d):
 
 
 def extract_date_key(text):
-    """Metin veya URL'den (sayısal veya Türkçe ay isimli) en güncel geçerli tarihi (YYYY, MM, DD) döndürür."""
+    """Metin veya URL'den en güncel geçerli tarihi (YYYY, MM, DD) döndürür."""
     raw = str(text or "")
     norm = normalize_tr(raw)
     best = (0, 0, 0)
@@ -161,89 +194,159 @@ def fetch_with_retry(url, retries=3, timeout=45):
     raise RuntimeError(f"Erişim hatası ({url}): {last_err}")
 
 
-def find_candidate_excel_links(page_url, keyword=""):
-    resp = fetch_with_retry(page_url)
-    soup = BeautifulSoup(resp.text, "html.parser")
+def discover_titck_price_pages():
+    """TİTCK ana sayfasındaki menüden tüm ilaç fiyat listesi sayfalarını otomatik keşfeder."""
+    discovered = []
     seen = set()
-    candidates = []
-    kw_norm = normalize_tr(keyword)
-    min_recent_year = datetime.date.today().year - 1
 
-    for dom_idx, a in enumerate(soup.find_all("a", href=True)):
-        href = a["href"].strip()
-        href_lower = href.lower()
-        if ".xlsx" not in href_lower:
-            continue
-        full_url = urljoin(page_url, href)
-        if full_url in seen:
-            continue
-        seen.add(full_url)
+    def add_page(url, score, label):
+        clean_url = url.split("#")[0].rstrip("/")
+        if clean_url in seen:
+            return
+        seen.add(clean_url)
+        discovered.append((score, clean_url, label))
 
-        context = get_link_context(a)
-        combined = f"{normalize_tr(context)} {normalize_tr(href)}"
+    try:
+        resp = fetch_with_retry(TITCK_HOME, retries=2, timeout=30)
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            full_url = urljoin(TITCK_HOME, href)
+            parsed = urlparse(full_url)
+            if "titck.gov.tr" not in (parsed.netloc or "").lower():
+                continue
+            path_lower = parsed.path.lower()
+            if path_lower.endswith((".xlsx", ".xls", ".pdf", ".doc", ".docx", ".zip")):
+                continue
+            is_dyn = "/dinamikmodul/" in path_lower
+            is_ilac_page = "/ilac" in path_lower or "fiyat" in path_lower
+            if not (is_dyn or is_ilac_page):
+                continue
 
-        if kw_norm and kw_norm not in combined:
-            continue
+            label = a.get_text(" ", strip=True) or get_link_context(a)
+            norm = normalize_tr(f"{label} {href}")
 
-        date_key = extract_date_key(f"{context} {href}")
-        is_archive = ("/archive/" in href_lower) or ("arsiv" in combined) or ("eski" in combined)
-        is_reference_euro = any(
-            k in combined for k in ("referans", "ref_", "grf", "gkf", "kaynak fiyat", "referansbaz")
-        )
-        is_diff_or_passive = any(
-            k in combined for k in (
-                "fiyati degisen", "degisen urun", "degisiklik listesi", "fiyat degis",
-                "fark listesi", "pasif urun", "pasif liste", "iptal", "uretilmeyen",
-                "eklenen", "cikarilan", "gercek kaynak", "gercek referans",
+            if any(bad in norm for bad in NON_DRUG_KEYWORDS):
+                continue
+            if "referans" in norm or path_lower.rstrip("/").endswith("/dinamikmodul/100"):
+                continue
+
+            score = 0
+            if "detayli" in norm and "fiyat" in norm:
+                score += 65
+            elif "fiyat" in norm and ("ilac" in norm or "liste" in norm):
+                score += 45
+            elif "fiyat" in norm:
+                score += 30
+            if "perakende" in norm:
+                score += 20
+            if "aktif" in norm or "guncel" in norm:
+                score += 10
+            if is_dyn:
+                score += 5
+            if "degis" in norm or "fark" in norm or "pasif" in norm:
+                score -= 25
+
+            if score > 0:
+                add_page(full_url, score, label[:100])
+    except Exception as e:
+        print(f"Uyarı: TİTCK ana sayfa menüsü taranamadı, bilinen adresler kullanılacak. ({e})", flush=True)
+
+    add_page(TITCK_SEED_PAGES[0], 55, "TİTCK Detaylı İlaç Fiyat Listesi (dinamikmodul/43)")
+    for seed in TITCK_SEED_PAGES[1:]:
+        add_page(seed, 5, f"Yedek TİTCK modülü ({seed})")
+
+    discovered.sort(key=lambda x: x[0], reverse=True)
+    return discovered
+
+
+def extract_page_excel_candidates(page_url, html_text, keyword=""):
+    """Sayfadaki menü/footer çöpünü temizleyip yalnızca ilgili Excel/ZIP eklerini tarih sırasıyla döndürür."""
+    full_soup = BeautifulSoup(html_text, "html.parser")
+    content_soup = BeautifulSoup(html_text, "html.parser")
+    for tag in content_soup.find_all(["header", "nav", "footer"]):
+        tag.decompose()
+
+    def collect_from(soup_obj, require_dynamic_attachment=False):
+        seen = set()
+        items = []
+        kw_norm = normalize_tr(keyword)
+        for dom_idx, a in enumerate(soup_obj.find_all("a", href=True)):
+            href = a["href"].strip()
+            href_lower = href.lower()
+            if not (".xlsx" in href_lower or ".zip" in href_lower):
+                continue
+            if require_dynamic_attachment and "dynamicmodulesattachment" not in href_lower:
+                continue
+
+            full_url = urljoin(page_url, href)
+            if full_url in seen:
+                continue
+            seen.add(full_url)
+
+            context = get_link_context(a)
+            combined = f"{normalize_tr(context)} {normalize_tr(href)}"
+
+            if kw_norm and kw_norm not in combined:
+                continue
+            if any(bad in combined for bad in NON_DRUG_KEYWORDS):
+                continue
+
+            is_reference_euro = any(
+                k in combined for k in ("referans", "ref_", "grf", "gkf", "kaynak fiyat", "referansbaz")
             )
+            if is_reference_euro:
+                continue
+
+            is_dynamic = "dynamicmodulesattachment" in href_lower
+            is_diff_or_passive = any(
+                k in combined for k in (
+                    "fiyati degisen", "degisen urun", "degisiklik listesi", "fiyat degis",
+                    "fark listesi", "pasif urun", "pasif liste", "iptal", "uretilmeyen",
+                    "eklenen", "cikarilan",
+                )
+            )
+            # TİTCK tüm güncel 2026 dosyalarını /storage/Archive/2026/ altında tutar; bu URL yolu arşiv DEĞİLDİR.
+            date_key = extract_date_key(f"{context} {href}")
+
+            score = 0
+            if "detayli" in combined:
+                score += 12
+            if any(k in combined for k in ("perakende", "psf", "kdv")):
+                score += 10
+            if "fiyat listesi" in combined or "fiyat_listesi" in combined or "fiyatlistesi" in combined:
+                score += 8
+            elif "fiyat" in combined:
+                score += 4
+            if any(k in combined for k in ("aktif", "guncel", "tum")):
+                score += 3
+            if ".xlsx" in href_lower:
+                score += 2
+            if is_diff_or_passive:
+                score -= 12
+
+            items.append({
+                "is_dynamic": is_dynamic,
+                "is_full": not is_diff_or_passive,
+                "date_key": date_key,
+                "score": score,
+                "dom_idx": dom_idx,
+                "url": full_url,
+                "ctx": context,
+                "is_zip": ".zip" in href_lower and ".xlsx" not in href_lower,
+            })
+
+        items.sort(
+            key=lambda c: (c["is_dynamic"], c["is_full"], c["date_key"], c["score"], -c["dom_idx"]),
+            reverse=True,
         )
-        is_old = date_key[0] != 0 and date_key[0] < min_recent_year
+        return items
 
-        if not is_archive and not is_reference_euro and not is_diff_or_passive and not is_old:
-            tier = 3
-        elif not is_archive and not is_reference_euro and not is_old:
-            tier = 2
-        elif not is_archive and not is_reference_euro:
-            tier = 1
-        else:
-            tier = 0
-
-        score = 0
-        if "detayli" in combined:
-            score += 10
-        if any(k in combined for k in ("perakende", "psf", "kdv")):
-            score += 10
-        if "fiyat listesi" in combined or "fiyat_listesi" in combined or "fiyatlistesi" in combined:
-            score += 6
-        elif "fiyat" in combined:
-            score += 4
-        if any(k in combined for k in ("aktif", "guncel", "tum")):
-            score += 3
-        if any(k in combined for k in ("ilac", "urun", "skrs", "liste")):
-            score += 2
-        if is_archive:
-            score -= 30
-        if is_reference_euro:
-            score -= 25
-        if is_diff_or_passive:
-            score -= 10
-
-        candidates.append({
-            "tier": tier,
-            "date_key": date_key,
-            "score": score,
-            "dom_idx": dom_idx,
-            "url": full_url,
-            "ctx": context,
-            "is_archive": is_archive,
-            "is_reference_euro": is_reference_euro,
-            "is_diff_or_passive": is_diff_or_passive,
-        })
-
-    candidates.sort(
-        key=lambda c: (c["tier"], c["date_key"], c["score"], -c["dom_idx"]),
-        reverse=True,
-    )
+    candidates = collect_from(content_soup, require_dynamic_attachment=False)
+    if not candidates:
+        candidates = collect_from(full_soup, require_dynamic_attachment=True)
+    if not candidates:
+        candidates = collect_from(full_soup, require_dynamic_attachment=False)
     return candidates
 
 
@@ -276,13 +379,13 @@ def pick_best_titck_columns(norm_cols):
         None,
     )
     if col_active is None:
-        col_active = next((i for i, c in enumerate(norm_cols) if "atc" in c and "ad" in c), None)
-    if col_active is None:
         col_active = next((i for i, c in enumerate(norm_cols) if "etkin" in c or "etken" in c), None)
 
-    col_atc = next((i for i, c in enumerate(norm_cols) if "atc" in c and "kod" in c), None)
-    if col_atc is None:
-        col_atc = next((i for i, c in enumerate(norm_cols) if "atc" in c and "ad" not in c), None)
+    col_atc_name = next((i for i, c in enumerate(norm_cols) if "atc" in c and "ad" in c), None)
+
+    col_atc_code = next((i for i, c in enumerate(norm_cols) if "atc" in c and "kod" in c), None)
+    if col_atc_code is None:
+        col_atc_code = next((i for i, c in enumerate(norm_cols) if "atc" in c and "ad" not in c), None)
 
     bad_price_terms = (
         "depocu", "imalat", "fabrika", "eczaci", "eski", "esdeger", "referans", "kaynak",
@@ -290,6 +393,7 @@ def pick_best_titck_columns(norm_cols):
         "tarih", "fark", "aciklama", "oran", "tur",
     )
     bad_retail_terms = ("haric", "eski", "eur", "euro", "€", "dolar", "usd", "tarih", "fark")
+    bad_retail_fallback = ("eski", "eur", "euro", "€", "dolar", "usd", "tarih", "fark")
 
     price_rules = [
         lambda c: "perakende" in c and "kdv" in c and not any(x in c for x in bad_retail_terms),
@@ -297,6 +401,7 @@ def pick_best_titck_columns(norm_cols):
         lambda c: "psf" in c and not any(x in c for x in bad_retail_terms),
         lambda c: "satis" in c and "fiyat" in c and not any(x in c for x in bad_price_terms),
         lambda c: "fiyat" in c and not any(x in c for x in bad_price_terms),
+        lambda c: "perakende" in c and not any(x in c for x in bad_retail_fallback),
     ]
     col_price = None
     for pred in price_rules:
@@ -304,23 +409,23 @@ def pick_best_titck_columns(norm_cols):
         if col_price is not None:
             break
 
-    return col_barcode, col_name, col_active, col_atc, col_price
+    return col_barcode, col_name, col_active, col_atc_name, col_atc_code, col_price
 
 
 def _sheet_name_bonus(sheet_name):
     sn = normalize_tr(sheet_name)
     bonus = 0
     if "aktif" in sn:
-        bonus += 6
+        bonus += 8
     if "fiyat" in sn or "guncel" in sn:
         bonus += 2
-    if any(bad in sn for bad in ("pasif", "iptal", "arsiv", "referans", "degis", "fark", "eski")):
-        bonus -= 10
+    if any(bad in sn for bad in ("pasif", "iptal", "arsiv", "referans", "degis", "fark", "eski", "kapak", "ozet")):
+        bonus -= 12
     return bonus
 
 
 def inspect_excel_for_titck(excel_path):
-    """openpyxl read_only modunda tüm sayfaları ve ilk 30 satırı hızla tarayıp en uygun sayfayı/sütunları bulur."""
+    """openpyxl read_only modunda tüm sayfaları ve ilk 35 satırı hızla tarayıp en uygun sayfayı/sütunları bulur."""
     wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
     best = None
     diagnostics = []
@@ -333,13 +438,18 @@ def inspect_excel_for_titck(excel_path):
             sheet_bonus = _sheet_name_bonus(sheet)
             sheet_best = None
 
-            for idx, row in enumerate(ws.iter_rows(max_row=30, values_only=True)):
+            for idx, row in enumerate(ws.iter_rows(max_row=35, values_only=True)):
                 if not row:
                     continue
                 norm_cols = [normalize_tr(x) if x is not None else "" for x in row]
-                bc, nm, act, atc, pr = pick_best_titck_columns(norm_cols)
+                bc, nm, act, atc_nm, atc_cd, pr = pick_best_titck_columns(norm_cols)
                 found = int(bc is not None) + int(nm is not None) + int(pr is not None)
-                score = found * 20 + int(act is not None) * 3 + int(atc is not None) * 2 + sheet_bonus
+                score = (
+                    found * 20
+                    + int(act is not None or atc_nm is not None) * 3
+                    + int(atc_cd is not None) * 2
+                    + sheet_bonus
+                )
                 raw_headers = [
                     str(x).replace("\r", " ").replace("\n", " ").strip()
                     for x in row if x is not None and str(x).strip()
@@ -351,7 +461,7 @@ def inspect_excel_for_titck(excel_path):
                         "found": found,
                         "header_row": idx,
                         "sheet": sheet,
-                        "cols": (bc, nm, act, atc, pr),
+                        "cols": (bc, nm, act, atc_nm, atc_cd, pr),
                         "headers": raw_headers,
                     }
 
@@ -369,6 +479,24 @@ def inspect_excel_for_titck(excel_path):
         wb.close()
 
     return best, diagnostics, sheet_names
+
+
+def materialize_xlsx(content, out_path):
+    """İndirilen ham içerik .xlsx ise doğrudan, .zip ise içindeki en büyük .xlsx dosyasını çıkarıp kaydeder."""
+    if len(content) < 100 or content[:2] != b"PK":
+        raise RuntimeError("Geçerli XLSX/ZIP dosyası değil (muhtemelen HTML hata sayfası döndü).")
+
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        names = zf.namelist()
+        if any(n.lower() == "xl/workbook.xml" or n.lower().endswith("/workbook.xml") for n in names):
+            out_path.write_bytes(content)
+            return out_path
+        xlsx_members = [n for n in names if n.lower().endswith(".xlsx") and not n.startswith("__MACOSX")]
+        if not xlsx_members:
+            raise RuntimeError(f"ZIP arşivi içinde .xlsx dosyası bulunamadı: {names[:5]}")
+        xlsx_members.sort(key=lambda n: zf.getinfo(n).file_size, reverse=True)
+        out_path.write_bytes(zf.read(xlsx_members[0]))
+        return out_path
 
 
 def normalize_barcode(val):
@@ -495,7 +623,7 @@ def parse_titck_sheet(titck_path, titck_match):
     """Seçilen TİTCK sayfasını openpyxl read_only modunda okuyup ilaç kayıtlarını döndürür."""
     header_row = titck_match["header_row"]
     sheet_name = titck_match["sheet"]
-    col_barcode, col_name, col_active, col_atc, col_price = titck_match["cols"]
+    col_barcode, col_name, col_active, col_atc_name, col_atc_code, col_price = titck_match["cols"]
 
     wb = openpyxl.load_workbook(titck_path, read_only=True, data_only=True)
     drugs_by_bc = {}
@@ -525,11 +653,13 @@ def parse_titck_sheet(titck_path, titck_match):
 
             active_ing = ""
             if col_active is not None and col_active < ncols and row[col_active] is not None:
-                active_ing = re.sub(r"\s+", " ", str(row[col_active])).strip()
+                active_ing = clean_ingredient_case(row[col_active])
+            if not active_ing and col_atc_name is not None and col_atc_name < ncols and row[col_atc_name] is not None:
+                active_ing = clean_ingredient_case(row[col_atc_name])
 
             atc = ""
-            if col_atc is not None and col_atc < ncols and row[col_atc] is not None:
-                atc = re.sub(r"\s+", " ", str(row[col_atc])).strip()
+            if col_atc_code is not None and col_atc_code < ncols and row[col_atc_code] is not None:
+                atc = re.sub(r"\s+", " ", str(row[col_atc_code])).strip()
 
             dose, pack = extract_dose_and_pack(name)
             act_norm = normalize_tr(active_ing)
@@ -565,7 +695,7 @@ def find_manual_file(keywords):
 
 
 def resolve_titck_drugs(tmp_dir):
-    """Önce manual_uploads kontrol edilir; yoksa TİTCK sayfasındaki en güncel TL perakende fiyat listesi çekilir."""
+    """Önce manual_uploads kontrol edilir; yoksa TİTCK TL perakende fiyat listesi otomatik keşfedilip indirilir."""
     manual_path = find_manual_file(("titck", "fiyat"))
     if manual_path:
         print(f"Manuel TİTCK dosyası bulundu: {manual_path.name}", flush=True)
@@ -577,85 +707,70 @@ def resolve_titck_drugs(tmp_dir):
             raise RuntimeError(f"Manuel TİTCK dosyasından geçerli ilaç okunamadı: {manual_path.name}")
         return drugs_by_bc, f"Manuel ({manual_path.name})", True
 
-    candidates = find_candidate_excel_links(TITCK_PRICE_PAGE)
-    print(f"TİTCK sayfasında {len(candidates)} adet .xlsx linki bulundu:", flush=True)
-    for c in candidates[:15]:
-        flags = []
-        if c["is_archive"]:
-            flags.append("ARSIV")
-        if c["is_reference_euro"]:
-            flags.append("REF/EUR")
-        if c["is_diff_or_passive"]:
-            flags.append("DEG/PASIF")
-        flag_str = f" [{' '.join(flags)}]" if flags else ""
-        print(
-            f"  [katman={c['tier']}, tarih={c['date_key']}, skor={c['score']}]{flag_str} "
-            f"{c['ctx'][:90]} -> {c['url']}",
-            flush=True,
-        )
-
-    if not candidates:
-        raise RuntimeError("TİTCK sayfasında hiç .xlsx linki bulunamadı (WAF veya sayfa değişikliği).")
-
-    primary = [c for c in candidates if c["tier"] >= 1]
-    to_try = primary[:10] if primary else candidates[:3]
+    pages = discover_titck_price_pages()
+    print(f"TİTCK üzerinde {len(pages)} adet aday fiyat listesi sayfası bulundu:", flush=True)
+    for score, p_url, label in pages[:8]:
+        print(f"  [sayfa_skor={score}] {label} -> {p_url}", flush=True)
 
     all_diags = []
     small_fallback = None
+    file_counter = 0
 
-    for idx, cand in enumerate(to_try):
-        url = cand["url"]
+    for page_score, page_url, page_label in pages[:6]:
         try:
-            content = fetch_with_retry(url).content
-            if len(content) < 100 or content[:2] != b"PK":
-                all_diags.append({"url": url, "error": "Geçerli XLSX/ZIP içeriği dönmedi (HTML veya bozuk dosya)."})
-                continue
-
-            target = Path(tmp_dir) / f"titck_{idx}.xlsx"
-            target.write_bytes(content)
-            best, diag, sheets = inspect_excel_for_titck(target)
-            if not best:
-                all_diags.append({"url": url, "ctx": cand["ctx"][:80], "sheets": sheets, "diag": diag})
-                continue
-
-            drugs_by_bc = parse_titck_sheet(target, best)
-            count = len(drugs_by_bc)
-            print(
-                f"Aday incelendi: {cand['ctx'][:80]} | Sayfa: '{best['sheet']}' | "
-                f"Başlık satırı: {best['header_row']} | İlaç sayısı: {count}",
-                flush=True,
-            )
-
-            if count >= MIN_FULL_LIST_DRUGS:
-                print(f"Güncel tam TİTCK fiyat listesi seçildi ({count} ilaç): {url}", flush=True)
-                return drugs_by_bc, url, False
-
-            if count > 0 and (small_fallback is None or count > len(small_fallback[0])):
-                small_fallback = (drugs_by_bc, url)
-            all_diags.append({"url": url, "ctx": cand["ctx"][:80], "sheet": best["sheet"], "parsed_count": count})
+            resp = fetch_with_retry(page_url, retries=2, timeout=35)
+            candidates = extract_page_excel_candidates(page_url, resp.text)
+            print(f"Sayfa tarandı ({page_url}): {len(candidates)} aday dosya bulundu.", flush=True)
+            for c in candidates[:5]:
+                print(
+                    f"  [dinamik={c['is_dynamic']}, tam={c['is_full']}, tarih={c['date_key']}, skor={c['score']}] "
+                    f"{c['ctx'][:90]} -> {c['url']}",
+                    flush=True,
+                )
         except Exception as e:
-            print(f"Aday dosya okunamadı ({url}): {e}", flush=True)
-            all_diags.append({"url": url, "error": str(e)})
+            print(f"Sayfa okunamadı ({page_url}): {e}", flush=True)
+            all_diags.append({"page": page_url, "error": str(e)})
+            continue
+
+        for cand in candidates[:5]:
+            url = cand["url"]
+            file_counter += 1
+            try:
+                content = fetch_with_retry(url, retries=2, timeout=45).content
+                target = Path(tmp_dir) / f"titck_{file_counter}.xlsx"
+                materialize_xlsx(content, target)
+
+                best, diag, sheets = inspect_excel_for_titck(target)
+                if not best:
+                    all_diags.append({"page": page_url, "url": url, "ctx": cand["ctx"][:80], "sheets": sheets, "diag": diag})
+                    continue
+
+                drugs_by_bc = parse_titck_sheet(target, best)
+                count = len(drugs_by_bc)
+                print(
+                    f"Dosya ayrıştırıldı: {cand['ctx'][:80]} | Sayfa: '{best['sheet']}' | "
+                    f"Başlık satırı: {best['header_row']} | İlaç sayısı: {count}",
+                    flush=True,
+                )
+
+                if count >= MIN_FULL_LIST_DRUGS:
+                    print(f"Güncel tam TİTCK TL fiyat listesi seçildi ({count} ilaç): {url}", flush=True)
+                    return drugs_by_bc, url, False
+
+                if count > 0 and (small_fallback is None or count > len(small_fallback[0])):
+                    small_fallback = (drugs_by_bc, url)
+                all_diags.append({"page": page_url, "url": url, "sheet": best["sheet"], "parsed_count": count})
+            except Exception as e:
+                print(f"Aday dosya okunamadı ({url}): {e}", flush=True)
+                all_diags.append({"page": page_url, "url": url, "error": str(e)})
 
     if small_fallback is not None:
         return small_fallback[0], small_fallback[1], False
 
-    summary_links = [
-        {
-            "katman": c["tier"],
-            "tarih": f"{c['date_key'][2]:02d}.{c['date_key'][1]:02d}.{c['date_key'][0]}",
-            "arsiv": c["is_archive"],
-            "ref": c["is_reference_euro"],
-            "ctx": c["ctx"][:80],
-            "url": c["url"],
-        }
-        for c in candidates[:10]
-    ]
     raise RuntimeError(
-        "Güncel TL perakende fiyat Excel'i bulunamadı. "
-        f"Toplam {len(candidates)} .xlsx linkinden arşiv/referans dışı aday sayısı: {len(primary)}. "
-        f"İlk adaylar: {json.dumps(summary_links, ensure_ascii=False)} | "
-        f"İnceleme: {json.dumps(all_diags[:3], ensure_ascii=False)}"
+        "Güncel TİTCK TL perakende fiyat Excel'i bulunamadı. "
+        f"Taranan sayfalar: {[p[1] for p in pages[:6]]} | "
+        f"Özet: {json.dumps(all_diags[:4], ensure_ascii=False)}"
     )
 
 
@@ -668,10 +783,10 @@ def resolve_sgk_active_barcodes(tmp_dir):
         return (bcs if bcs else None), f"Manuel ({manual_sgk.name})"
 
     try:
-        resp = fetch_with_retry(SGK_DUYURU_PAGE, timeout=30)
+        resp = fetch_with_retry(SGK_DUYURU_PAGE, retries=2, timeout=30)
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        direct_xlsx = []
+        direct_files = []
         detail_pages = []
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
@@ -681,38 +796,39 @@ def resolve_sgk_active_barcodes(tmp_dir):
             is_ek4 = any(k in comb for k in ("ek-4", "ek4", "ek 4", "bedeli odenecek"))
             if not is_ek4:
                 continue
-            if ".xlsx" in href.lower():
-                direct_xlsx.append(full_url)
+            if ".xlsx" in href.lower() or ".zip" in href.lower():
+                direct_files.append(full_url)
             elif "/duyuru/" in href.lower():
                 detail_pages.append(full_url)
 
-        if not direct_xlsx:
+        if not direct_files:
             for d_url in list(dict.fromkeys(detail_pages))[:3]:
                 try:
                     d_resp = fetch_with_retry(d_url, retries=2, timeout=25)
                     d_soup = BeautifulSoup(d_resp.text, "html.parser")
                     for a in d_soup.find_all("a", href=True):
                         href = a["href"].strip()
-                        if ".xlsx" not in href.lower():
+                        if not (".xlsx" in href.lower() or ".zip" in href.lower()):
                             continue
                         comb = f"{normalize_tr(get_link_context(a))} {normalize_tr(href)}"
                         if any(k in comb for k in ("ek-4a", "ek-4/a", "ek4a", "ek_4a", "ek-4", "bedeli")):
-                            direct_xlsx.append(urljoin(d_url, href))
-                    if direct_xlsx:
+                            direct_files.append(urljoin(d_url, href))
+                    if direct_files:
                         break
                 except Exception:
                     continue
 
-        for idx, x_url in enumerate(list(dict.fromkeys(direct_xlsx))[:3]):
-            content = fetch_with_retry(x_url, retries=2, timeout=45).content
-            if len(content) < 100 or content[:2] != b"PK":
+        for idx, x_url in enumerate(list(dict.fromkeys(direct_files))[:3]):
+            try:
+                content = fetch_with_retry(x_url, retries=2, timeout=45).content
+                target = Path(tmp_dir) / f"sgk_ek4a_{idx}.xlsx"
+                materialize_xlsx(content, target)
+                bcs = extract_sgk_active_barcodes(target)
+                if bcs:
+                    print(f"SGK EK-4/A indirildi ve {len(bcs)} aktif barkod okundu: {x_url}", flush=True)
+                    return bcs, x_url
+            except Exception:
                 continue
-            target = Path(tmp_dir) / f"sgk_ek4a_{idx}.xlsx"
-            target.write_bytes(content)
-            bcs = extract_sgk_active_barcodes(target)
-            if bcs:
-                print(f"SGK EK-4/A indirildi ve {len(bcs)} aktif barkod okundu: {x_url}", flush=True)
-                return bcs, x_url
     except Exception as e:
         print(f"Uyarı: SGK EK-4/A indirilemedi, önceki aktiflik durumları korunacak. ({e})", flush=True)
 
