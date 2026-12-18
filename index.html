@@ -8,23 +8,96 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
 </head>
 <body>
   <header class="app-header">
-    <h1>AHU SUT Rapor Asistanı</h1>
-    <p id="version-banner" class="version-banner">Veriler yükleniyor...</p>
+    <div class="header-top">
+      <div>
+        <h1>AHU SUT Rapor Asistanı</h1>
+        <p id="version-banner" class="version-banner">Veriler yükleniyor...</p>
+      </div>
+      <button id="toggle-sources-btn" class="header-status-btn status-red" type="button" aria-expanded="true">
+        <span class="status-dot"></span>
+        <span id="overall-status-text">Kontrol ediliyor</span>
+        <span id="toggle-chevron" class="chevron">▾</span>
+      </button>
+    </div>
   </header>
 
   <main class="container">
+    <section id="sources-panel" class="sources-panel" aria-label="Güncel Kaynaklar ve Veri Yönetimi">
+      <div class="sources-grid">
+        <!-- Kart 1: TİTCK İlaç Fiyat Listesi -->
+        <article id="card-titck" class="source-card state-red">
+          <div class="source-head">
+            <span class="source-title">TİTCK Fiyat Listesi</span>
+            <span id="badge-titck" class="state-badge">Güncelleme Gerekli</span>
+          </div>
+          <p id="meta-titck" class="source-meta">Henüz güncel Excel yüklenmedi (örnek liste aktif).</p>
+          <p id="remote-titck" class="source-remote hidden"></p>
+          <div class="source-actions">
+            <a id="link-titck" class="btn-outline" href="https://www.titck.gov.tr/dinamikmodul/43" target="_blank" rel="noopener noreferrer">↗ TİTCK Sayfası</a>
+            <button id="btn-upload-titck" class="btn btn-sm" type="button">📂 Excel Yükle</button>
+            <input id="input-titck-file" type="file" accept=".xlsx,.xls" class="hidden" />
+          </div>
+        </article>
+
+        <!-- Kart 2: SGK EK-4/A -->
+        <article id="card-sgk" class="source-card state-red">
+          <div class="source-head">
+            <span class="source-title">SGK EK-4/A (Ödeme)</span>
+            <span id="badge-sgk" class="state-badge">Yüklenmedi</span>
+          </div>
+          <p id="meta-sgk" class="source-meta">Aktif ödeme filtresi için EK-4/A yükleyin.</p>
+          <p id="remote-sgk" class="source-remote hidden"></p>
+          <div class="source-actions">
+            <a id="link-sgk" class="btn-outline" href="https://www.sgk.gov.tr/Duyuru" target="_blank" rel="noopener noreferrer">↗ SGK Duyurular</a>
+            <button id="btn-upload-sgk" class="btn btn-sm" type="button">📂 EK-4/A Yükle</button>
+            <input id="input-sgk-file" type="file" accept=".xlsx,.xls" class="hidden" />
+          </div>
+        </article>
+
+        <!-- Kart 3: NotebookLM SUT Asistanı -->
+        <article id="card-nlm" class="source-card state-red">
+          <div class="source-head">
+            <span class="source-title">NotebookLM SUT</span>
+            <span id="badge-nlm" class="state-badge">Link Ayarlanmadı</span>
+          </div>
+          <p id="meta-nlm" class="source-meta">Güncel SUT PDF defterinizi bağlayın, tek tıkla sorun.</p>
+          <p id="remote-nlm" class="source-remote hidden"></p>
+          <div class="source-actions">
+            <a id="link-nlm" class="btn btn-sm btn-nlm" href="https://notebooklm.google.com/" target="_blank" rel="noopener noreferrer">🤖 Defteri Aç</a>
+            <button id="btn-nlm-config" class="btn-outline" type="button" title="NotebookLM Defter Linkini Ayarla">⚙️ Link</button>
+            <button id="btn-nlm-confirm" class="btn-outline btn-confirm" type="button" title="SUT PDF'ini Güncelledim">✓ Güncel</button>
+          </div>
+        </article>
+      </div>
+
+      <!-- NotebookLM Link Ayar Kutusu -->
+      <div id="nlm-config-box" class="nlm-config-box hidden">
+        <label for="nlm-url-input" class="nlm-label">Kendi NotebookLM SUT Defter Linkiniz:</label>
+        <div class="nlm-input-row">
+          <input id="nlm-url-input" type="url" placeholder="https://notebooklm.google.com/notebook/..." autocomplete="off" />
+          <button id="btn-nlm-save" class="btn btn-sm" type="button">Kaydet</button>
+          <button id="btn-nlm-cancel" class="btn-outline" type="button">Vazgeç</button>
+        </div>
+        <small class="nlm-hint">Güncel SGK SUT PDF'ini NotebookLM'e yükleyip defter linkini buraya kaydederseniz, her ilacın içinde tek tıkla SUT sorgusu açabilirsiniz.</small>
+      </div>
+
+      <!-- Yükleme Durumu / Sıfırlama Barı -->
+      <div id="import-status-bar" class="import-status-bar hidden"></div>
+    </section>
+
     <section class="search-box">
-      <input type="search" id="search-input" placeholder="Etken madde veya piyasa ismi (örn: Atorvastatin, Lipitor)..." autocomplete="off" />
+      <input type="search" id="search-input" placeholder="Etken madde veya piyasa ismi (örn: Atorvastatin, Lipitor, Beloc)..." autocomplete="off" />
       <div id="search-results" class="results-list"></div>
     </section>
 
     <section id="drug-detail" class="detail-area hidden"></section>
   </main>
 
-  <div id="toast" class="toast hidden">Kopyalandı!</div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">Kopyalandı!</div>
   <script src="app.js"></script>
 </body>
 </html>

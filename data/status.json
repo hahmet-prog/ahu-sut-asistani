@@ -1,0 +1,15 @@
+{
+  "checked_at": "18.12.2026",
+  "titck": {
+    "page_url": "https://www.titck.gov.tr/dinamikmodul/43",
+    "latest_date": "",
+    "latest_label": "TİTCK Detaylı İlaç Fiyat Listesi",
+    "check_ok": true
+  },
+  "sgk": {
+    "page_url": "https://www.sgk.gov.tr/Duyuru",
+    "latest_date": "",
+    "latest_label": "SGK SUT / EK-4/A Duyuruları",
+    "check_ok": true
+  }
+}
