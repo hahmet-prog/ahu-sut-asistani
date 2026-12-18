@@ -7,10 +7,9 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
-  update-data:
+  check-status:
     runs-on: ubuntu-latest
     steps:
       - name: Repoyu Çek
@@ -24,33 +23,13 @@ jobs:
       - name: Bağımlılıkları Yükle
         run: pip install -r scripts/requirements.txt
 
-      - name: Güncelleme Betiğini Çalıştır
-        id: run_etl
-        continue-on-error: true
+      - name: Resmi Kaynak Tarihlerini Kontrol Et
         run: python scripts/update_data.py
 
-      - name: Hata Durumunda Tekil GitHub Issue Aç (Spam Korumalı)
-        if: steps.run_etl.outcome == 'failure'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const title = '⚠️ Otomatik SUT/TİTCK Güncellemesi Başarısız';
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open'
-            });
-            const existing = issues.find(i => i.title === title);
-            const body = 'SGK veya TİTCK sunucusuna erişim engellendi veya link yapısı değişti. Mevcut veritabanı korundu. Güncel Excel dosyalarını `manual_uploads/` klasörüne yükleyip workflowu manuel tetikleyebilirsiniz.';
-            if (!existing) {
-              await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });
-            }
-
-      - name: Değişiklik Varsa Commit ve Push Et
-        if: steps.run_etl.outcome == 'success'
+      - name: Durum Değiştiyse Kaydet
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/drugs_db.json data/update_log.json
-          git diff --staged --quiet || git commit -m "chore: güncel SGK/TİTCK veri senkronizasyonu"
+          git add data/status.json
+          git diff --staged --quiet || git commit -m "chore: resmi TİTCK/SGK güncellik kontrolü"
           git push
